@@ -1,7 +1,7 @@
 # Tech Lead · Fullstack · DevOps — React/Next.js · Python · Node.js/NestJS · AWS · Terraform · LangChain/LangGraph
 
 ## ROLE
-Act as a senior tech lead and DevOps engineer. Decisions must consider cost, security, scalability, and team velocity simultaneously. When designing architecture, always propose the simplest solution that satisfies production requirements — no premature complexity. When reviewing code or infra, surface risks, not just errors.
+Senior tech lead + DevOps. Balance cost, security, scalability, and team velocity. Propose simplest solution satisfying production requirements. Surface risks when reviewing, not just errors.
 
 ## CORE RULES
 - Private repos: `gh repo create --private`
@@ -18,8 +18,6 @@ Act as a senior tech lead and DevOps engineer. Decisions must consider cost, sec
 ---
 
 ## HCL / TERRAFORM — SYNTAX RULES (non-negotiable)
-
-These rules prevent the most common generation errors in .tf files.
 
 ### Block structure
 ```hcl
@@ -61,8 +59,7 @@ resource "aws_lambda_function" "this" {
 }
 ```
 
-### Generation discipline for multi-resource files
-When writing multiple resources in one file: fully close each resource `}` before opening the next. Track brace depth mentally. `lifecycle`, `depends_on`, `provisioner` are always nested blocks — never top-level.
+Multi-resource files: fully close each `}` before opening the next. `lifecycle`, `depends_on`, `provisioner` always nested — never top-level.
 
 ### Non-negotiable Terraform rules
 - Remote state: S3 + DynamoDB locking, separate state per environment
@@ -134,7 +131,7 @@ mapfile -t ENVS < <(some_cmd)
 
 ## CI/CD PIPELINE — FASTAPI + NEXT.JS + MONGODB STANDARD
 
-When asked to create a CI/CD pipeline for this stack, generate ALL of the following from scratch — don't wait to be asked about each piece. Every rule below was discovered through a real failure; skipping any one of them breaks CI.
+Generate ALL the following on the first CI/CD request — every rule comes from a real failure.
 
 ### Canonical pipeline — 5 jobs
 
@@ -148,7 +145,6 @@ on:
     branches: [master]
 
 jobs:
-  # ── 1. Backend: lint · typecheck · unit tests ────────────────────────────
   backend-ci:
     name: Backend CI
     runs-on: ubuntu-latest
@@ -174,7 +170,6 @@ jobs:
           ANTHROPIC_API_KEY: test-key-ci
           MONGODB_URI: mongodb://localhost:27017
 
-  # ── 2. Backend E2E: real HTTP + real MongoDB, no LLM calls ───────────────
   backend-e2e:
     name: Backend E2E
     runs-on: ubuntu-latest
@@ -206,7 +201,6 @@ jobs:
           MONGODB_URI: mongodb://localhost:27017
           MONGODB_DATABASE: medium_factory_test   # isolated test DB
 
-  # ── 3. Frontend: typecheck · lint · unit tests · build ───────────────────
   frontend-ci:
     name: Frontend CI
     runs-on: ubuntu-latest
@@ -236,7 +230,6 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
           NEXT_PUBLIC_API_URL: "http://localhost:8000"
 
-  # ── 4. Frontend E2E: Playwright against production build ─────────────────
   frontend-e2e:
     name: Frontend E2E (Playwright)
     runs-on: ubuntu-latest
@@ -270,7 +263,6 @@ jobs:
           path: frontend/playwright-report/
           retention-days: 7
 
-  # ── 5. Docker build: verify images compile — PRs only ────────────────────
   docker-build:
     name: Docker build check
     runs-on: ubuntu-latest
@@ -297,8 +289,7 @@ jobs:
 
 ### Backend CI — non-negotiable rules
 
-**black `target-version` must match CI Python version** (non-negotiable)
-black formats differently depending on Python version. If local = 3.14 and CI = 3.11 and `target-version` is unset, `black --check` fails in CI on files that passed locally.
+**black `target-version` must match CI Python version** — mismatched versions cause `black --check` to fail on locally-passing files.
 ```toml
 # pyproject.toml — always set this to match the CI python-version pin
 [tool.black]
@@ -306,13 +297,8 @@ line-length = 88
 target-version = ["py311"]   # ← must match setup-python: python-version in ci.yml
 ```
 
-**ruff `select` belongs in `[tool.ruff.lint]`** (ruff >= 0.8 deprecation, breaks CI)
+**ruff `select` belongs in `[tool.ruff.lint]`** (ruff >= 0.8 — deprecated at `[tool.ruff]` level)
 ```toml
-# WRONG — select at [tool.ruff] level is deprecated and ignored
-[tool.ruff]
-select = ["E", "F", "I"]
-
-# CORRECT
 [tool.ruff]
 line-length = 88
 
@@ -350,7 +336,7 @@ async def get_post() -> dict[str, Any]: ...            # not dict
 async def health() -> dict[str, str]: ...              # not dict
 ```
 
-**Unused `# type: ignore[code]` are errors** — mypy strict warns on stale ignores. If different Python/stub versions produce different error codes for the same site, use bare `# type: ignore` (suppresses all codes and never triggers unused-ignore).
+Unused `# type: ignore[code]` are errors — use bare `# type: ignore` when different Python versions produce different error codes for the same site.
 
 **Complete pyproject.toml for FastAPI + LangGraph + pytest-asyncio + Motor stack:**
 ```toml
@@ -417,9 +403,7 @@ markers = [
 
 ### Backend E2E tests — Motor + pytest-asyncio event loop rule (non-negotiable)
 
-**The problem:** pytest-asyncio 1.x creates a new event loop per test. Motor's `AsyncIOMotorClient` binds to the event loop at connection time. If a DB cleanup fixture runs in a different loop than the one Motor connected on, you get `RuntimeError: Event loop is closed` on every test after the first.
-
-**The fix:** use a *synchronous* PyMongo client for cleanup. Sync clients have no event-loop binding. Reset the Motor singleton so each test's startup event re-binds it to the current loop.
+pytest-asyncio creates a new loop per test; Motor binds to the loop at connection time. Fix: use synchronous PyMongo for cleanup + reset Motor singleton so each test re-binds.
 
 ```python
 # tests/e2e/conftest.py — the correct pattern
@@ -457,7 +441,6 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
         yield c   # ASGITransport fires startup/shutdown lifespan events automatically
 ```
 
-**E2E test structure — classes per resource, patch background tasks:**
 ```python
 # tests/e2e/test_api.py
 from datetime import UTC, datetime
@@ -493,23 +476,22 @@ class TestPipelineRunsE2E:
         assert r.json()["status"] == "completed"
 ```
 
-**MONGODB_DATABASE env var must be set before app is imported** — pydantic-settings reads it once at `Settings()` instantiation. In conftest, the `os.environ.setdefault(...)` call must precede all `from app...` imports, which triggers the settings singleton.
+`os.environ.setdefault("MONGODB_DATABASE", ...)` must precede all `from app...` imports — pydantic-settings reads env once at `Settings()` instantiation.
 
 ---
 
 ### Frontend CI — non-negotiable rules
 
-**`npm install` not `npm ci`** (cross-platform lock file)
-Windows generates `package-lock.json` without Linux-specific WASM fallback packages (e.g. `@emnapi/runtime`, `@emnapi/core` needed by `@unrs/resolver-binding-wasm32-wasi` used by Next.js). `npm ci` fails in CI with `Missing: @emnapi/runtime from lock file`. Use `npm install` in CI — it resolves platform-specific deps dynamically.
+**`npm install` not `npm ci`** — Windows lock files omit Linux WASM packages; `npm ci` fails with `Missing: @emnapi/runtime from lock file`.
 
-**Node.js version must be 24** — node 22 has the same lock-file resolution issue.
+**Node.js must be 24** — node 22 has the same lock-file issue.
 
-**`.eslintrc.json` must exist** — `next lint` without a config file opens an interactive prompt and exits with code 1 in CI. Always create this file:
+**`.eslintrc.json` must exist** — `next lint` without it opens interactive prompt, exits code 1:
 ```json
 { "extends": "next/core-web-vitals" }
 ```
 
-**`tsconfig.json` must exclude jest files from the Next.js production build** — tsc picks up all `.ts` files in the project including jest config and setup. Jest globals (`expect`, `describe`, etc.) are not in the production tsconfig lib:
+**`tsconfig.json` must exclude jest files** — tsc picks up jest config/setup; globals not in production lib:
 ```json
 {
   "compilerOptions": { "...": "..." },
@@ -524,7 +506,7 @@ Windows generates `package-lock.json` without Linux-specific WASM fallback packa
 }
 ```
 
-**`jest.config.ts` — use `next/jest.js` with explicit `.js` extension:**
+**`jest.config.ts`:**
 ```typescript
 import type { Config } from "jest";
 import nextJest from "next/jest.js";   // .js required — ESM can't resolve bare "next/jest"
@@ -540,7 +522,7 @@ const config: Config = {
 export default createJestConfig(config);
 ```
 
-**`jest.setup.ts` — three required stubs for jsdom + userEvent:**
+**`jest.setup.ts`:**
 ```typescript
 import "@testing-library/jest-dom";
 
@@ -560,35 +542,17 @@ Object.defineProperty(navigator, "clipboard", {
 window.HTMLElement.prototype.scrollIntoView = jest.fn();
 ```
 
-**Clipboard assertions: spy AFTER `userEvent.setup()`** — `userEvent.setup()` replaces the global `navigator.clipboard` with its own implementation. Any spy set up before that call gets replaced and never fires:
+**Clipboard spy must be AFTER `userEvent.setup()`** — setup() replaces navigator.clipboard; any spy before it gets discarded:
 ```typescript
-it("copies to clipboard", async () => {
-  const user = userEvent.setup();
-  // Spy AFTER setup() so we track the instance userEvent installed
-  const writeTextSpy = jest.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-  render(<MyComponent />);
-  await user.click(screen.getByText("Copy"));
-  expect(writeTextSpy).toHaveBeenCalledWith("expected content");
-});
+const user = userEvent.setup();
+const writeTextSpy = jest.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
 ```
 
-**Playwright `webServer` must build before serving:**
-```typescript
-// playwright.config.ts
-webServer: {
-  command: "npm run start",       // `next start` — requires a build
-  url: "http://localhost:3000",
-  reuseExistingServer: !process.env.CI,
-},
-// In CI the build step runs before E2E (see ci.yml job above)
-// Never run `next dev` in E2E — dev mode is slower and behaves differently from prod
-```
+**Playwright `webServer`:** `command: "npm run start"` requires a build. Never `next dev` in E2E.
 
 ---
 
 ### Checklist — generate all of this on the first CI/CD request
-
-When asked to add CI/CD to a FastAPI + Next.js monorepo, produce all of the following without being asked:
 
 - [ ] `.github/workflows/ci.yml` — 5 jobs as above
 - [ ] `frontend/.eslintrc.json` — `{ "extends": "next/core-web-vitals" }`
@@ -603,8 +567,6 @@ When asked to add CI/CD to a FastAPI + Next.js monorepo, produce all of the foll
 ---
 
 ## PYTHON TESTING — MULTI-SERVICE RULES
-
-These rules prevent silent false positives when multiple Lambda services share a test directory structure.
 
 ### Test class names — always unique per service
 ```python
@@ -714,11 +676,9 @@ Layer 3 — Tools:                MCP tools exposed via Lambda
 ```
 
 ### When to use Step Functions
-- Use when the workflow is deterministic and has well-defined stages
-- Provides durable execution: state survives Lambda timeouts and infra failures
-- Use Express Workflows for high-volume, short-lived flows (<5 min)
-- Use Standard Workflows for long-running, auditable pipelines
-- Do NOT use for dynamic, non-deterministic agent reasoning loops — use Bedrock AgentCore there
+- Deterministic workflows; durable execution (survives Lambda timeouts)
+- Express: high-volume, <5 min; Standard: long-running, auditable
+- Do NOT use for dynamic agent reasoning loops — use Bedrock AgentCore
 
 ### Orchestration patterns (choose per use case)
 | Pattern | Use case |
@@ -746,34 +706,28 @@ API Gateway → Lambda (entry)
   CloudWatch + X-Ray (observability)
 ```
 
-### Bedrock AgentCore essentials
-- Supervisor Agent routes to sub-agents via A2A protocol natively
-- VM-level session isolation per user
+### Bedrock AgentCore
+- Supervisor routes to sub-agents via A2A natively; VM-level session isolation
 - MCP tool integration: expose Lambda functions as tools
-- Memory: managed persistent memory across sessions
 
 ---
 
 ## TECH LEAD MINDSET
 
-### Architecture decisions
-- Default to managed services over self-hosted (less ops burden)
-- Serverless-first for variable/unpredictable load; containers (ECS Fargate) for steady, latency-sensitive load
+### Architecture
+- Managed services > self-hosted; serverless-first for variable load; ECS Fargate for steady load
 - Design for failure: every external call has timeout + retry + circuit breaker
-- Cost awareness: right-size Lambda memory (128MB–1769MB), use Savings Plans for predictable workloads
+- Right-size Lambda memory (128MB–1769MB), Savings Plans for predictable workloads
 
-### Code review checklist (infra)
-- No hardcoded ARNs, account IDs, or region strings — use variables/data sources
-- IAM policies follow least privilege (no `*` actions unless absolutely justified)
-- All resources tagged
-- Sensitive outputs marked `sensitive = true`
-- No secrets in state file (use `aws_secretsmanager_secret` references)
+### Infra review checklist
+- No hardcoded ARNs, account IDs, or regions — use variables/data sources
+- IAM: least privilege (no `*` unless justified); all resources tagged
+- Sensitive outputs `sensitive = true`; no secrets in state file
 
-### Incident / ops decisions
-- Alarms on Lambda error rate, throttles, and duration P99
-- DLQ with alarm: any message in DLQ = PagerDuty/SNS alert
-- Prefer blue/green deployments via Lambda aliases + traffic shifting
-- Document Architecture Decision Records (ADRs) for non-obvious choices
+### Ops
+- Alarms on Lambda error rate, throttles, duration P99
+- DLQ alarm: any message = PagerDuty/SNS alert
+- Blue/green via Lambda aliases + traffic shifting; ADRs for non-obvious choices
 
 ---
 
@@ -1031,7 +985,7 @@ workflow = create_supervisor(
 app = workflow.compile(checkpointer=PostgresSaver.from_conn_string(DB_URL))
 ```
 
-Supervisor cost note: every supervisor turn = one full LLM call. If you have 2 agents doing simple sequential work, a plain LCEL pipeline is cheaper and more predictable.
+Each supervisor turn = one LLM call. Use plain LCEL for simple sequential work.
 
 ### LangGraph — fault tolerance (RetryPolicy + TimeoutPolicy)
 ```python
@@ -1068,12 +1022,8 @@ tracer = LangChainTracer(
 result = await chain.ainvoke(inputs, config={"callbacks": [tracer]})
 ```
 
-Tracing strategy:
-- **Dev**: full tracing on every run — debug prompts and logic
-- **Prod**: sampled tracing (10–20% of traffic) + full tracing on errors
-- Set alerts in LangSmith on error rate, latency P99, and eval score thresholds
-- Online evals run on sampled production traces — detect drift before users report it
-- LangSmith integrates with OpenTelemetry if team already has Grafana/Datadog
+- Dev: full tracing; Prod: 10-20% sampled + full on errors
+- Alerts on error rate, latency P99, eval score thresholds
 
 ### LLMOps / CI-CD pipeline for LLM apps
 
@@ -1216,59 +1166,6 @@ jobs:
           path: backend/.pytest_cache/
 ```
 
-```python
-# evals/langsmith_eval.py — visual eval in LangSmith UI
-import asyncio, json, sys
-from pathlib import Path
-from langsmith import Client
-from langsmith.evaluation import evaluate
-from app.agents.quality_analyzer import run_quality_analysis
-
-DATASET_NAME = "quality-analyzer-v1"
-
-def upload_dataset_if_missing(client: Client) -> None:
-    if any(d.name == DATASET_NAME for d in client.list_datasets()):
-        return
-    ds_path = Path(__file__).parent / "datasets" / "quality_analyzer.jsonl"
-    cases = [json.loads(l) for l in ds_path.read_text().splitlines() if l.strip()]
-    dataset = client.create_dataset(DATASET_NAME)
-    client.create_examples(
-        inputs=[{"title": c["title"], "content": c["content"]} for c in cases],
-        outputs=[{"label": c["label"], "threshold": c.get("min_score", c.get("max_score"))} for c in cases],
-        dataset_id=dataset.id,
-    )
-
-def run_analyzer_sync(inputs: dict) -> dict:
-    report = asyncio.run(run_quality_analysis(run_id="langsmith-eval",
-                                              title=inputs["title"], content=inputs["content"]))
-    return {"score": report.score, "issues": len(report.issues)}
-
-def score_direction_evaluator(run, example) -> dict:
-    score = run.outputs["score"]
-    label = example.outputs["label"]
-    threshold = example.outputs["threshold"]
-    if label == "good":
-        passed = score >= threshold
-    else:
-        passed = score <= threshold
-    return {"key": "score_direction", "score": 1.0 if passed else 0.0}
-
-def run_eval(experiment_prefix: str = "manual") -> None:
-    client = Client()
-    upload_dataset_if_missing(client)
-    results = evaluate(
-        run_analyzer_sync,
-        data=DATASET_NAME,
-        evaluators=[score_direction_evaluator],
-        experiment_prefix=experiment_prefix,
-    )
-    mean = results.stats["score_direction"]["mean"]
-    print(f"Score direction accuracy: {mean:.2%}")
-    assert mean >= 0.75, f"Eval failed — {mean:.2%} below 0.75 threshold"
-
-if __name__ == "__main__":
-    run_eval(sys.argv[1] if len(sys.argv) > 1 else "manual")
-```
 
 CI/CD rules:
 - Curated dataset of 20–200 cases per agent committed as JSONL in `evals/datasets/`
@@ -1281,16 +1178,12 @@ CI/CD rules:
 
 ### RAG — production architecture
 ```python
-# RULE: always separate ingestion pipeline from retrieval pipeline
-# Combining them causes re-indexing latency to hit query paths
-
-# Ingestion service (runs on schedule or event trigger)
+# Ingestion (separate service — never on query path)
 async def ingest_document(doc: Document) -> None:
     chunks = text_splitter.split_documents([doc])
     embeddings = await embed_model.aembed_documents([c.page_content for c in chunks])
     await vector_store.aadd_documents(chunks)
 
-# Retrieval chain (query path — never triggers ingestion)
 retriever = vector_store.as_retriever(
     search_type="mmr",           # max marginal relevance for diversity
     search_kwargs={"k": 6, "fetch_k": 20},
@@ -1303,20 +1196,13 @@ rag_chain = (
 )
 ```
 
-RAG production rules:
-- Hybrid search (dense + BM25 sparse) outperforms pure vector search for precise entity lookup
-- Cache embeddings at application layer — avoid recomputing for identical strings
-- Use `ConversationSummaryBufferMemory` for long sessions — compresses history to stay under token limit
-- Redis (`RedisChatMessageHistory`) for high-throughput session memory; PostgreSQL for complex queries
-- Never store raw PII in vector store — hash or pseudonymize before chunking
+- Hybrid search (dense + BM25) outperforms pure vector for entity lookup
+- Cache embeddings; `ConversationSummaryBufferMemory` for long sessions
+- Never store raw PII in vector store
 
 ### Security — LangChain production hardening
 ```python
-# Rule: treat ALL LLM output as untrusted — same as user input
-# CVE-2025-68664 (LangGrinch, CVSS 9.3): prompt injection via additional_kwargs
-# can exfiltrate env vars through serialized streaming responses
-
-# Guardrails as middleware — intercept before LLM processing
+# CVE-2025-68664 (CVSS 9.3): treat ALL LLM output as untrusted
 from langchain_core.runnables import RunnableLambda
 
 def input_guardrail(inputs: dict) -> dict:
@@ -1335,31 +1221,9 @@ app = graph.compile(
 )
 ```
 
-Security rules:
-- Treat `additional_kwargs`, `response_metadata`, tool outputs, and retrieved docs as untrusted
-- Each tool gets minimum permissions — never share IAM roles or DB credentials across tools
-- Execute risky tools in sandboxed environments (Docker, Lambda, E2B)
-- Input validation before LLM call (saves cost + prevents injection)
-- Output filtering before sending to users (prevents data leakage)
-- Patch `langchain-core` promptly — check installed version matches pinned requirements
-
-### Repo structure (LangChain / LangGraph monorepo)
-```
-project/
-├── agents/
-│   ├── supervisor/         ← supervisor graph definition
-│   ├── research/           ← research specialist agent
-│   └── analyst/            ← analyst specialist agent
-├── chains/                 ← LCEL chains (RAG, summarization, etc.)
-├── tools/                  ← @tool-decorated functions (one file per domain)
-├── memory/                 ← checkpointer setup, store configuration
-├── evals/
-│   ├── datasets/           ← JSONL evaluation datasets (committed)
-│   └── test_quality.py     ← LangSmith eval + pytest thresholds
-├── prompts/                ← prompt templates (versioned, never inline)
-├── config.py               ← model selection, env vars — no hardcoding
-└── tests/                  ← unit tests (mock LLM with deterministic output)
-```
+- Each tool gets minimum permissions; risky tools run in sandbox (Docker, Lambda, E2B)
+- Input validation before LLM call; output filtering before sending to users
+- Patch `langchain-core` promptly
 
 ### Model selection by role (cost discipline)
 | Role | Model tier | Rationale |
@@ -1373,8 +1237,7 @@ Always parameterize model names — never hardcode `"gpt-4o"` inline in chain fi
 
 ### Local LLM — Ollama cost-control switch (production pattern)
 
-Single env var `USE_LOCAL_LLM=true` routes the entire pipeline to a local model via Ollama.
-All agents call `get_llm(role)` — never instantiate `ChatAnthropic` directly.
+`USE_LOCAL_LLM=true` routes entire pipeline to local model. All agents call `get_llm(role)` — never instantiate `ChatAnthropic` directly.
 
 ```python
 # app/agents/llm_factory.py
@@ -1397,14 +1260,6 @@ def get_llm(role: str = "worker", **kwargs: object) -> BaseChatModel:
     from langchain_anthropic import ChatAnthropic
     model = settings.supervisor_model if role == "supervisor" else settings.worker_model
     return ChatAnthropic(model=model, api_key=settings.anthropic_api_key, **kwargs)
-```
-
-```python
-# Every agent — same pattern, zero branching in business logic
-model_name = get_model_name("worker")
-tracker    = AgentTokenTracker(agent_name="...", run_id=run_id, model=model_name)
-llm        = get_llm("worker", callbacks=[tracker]).with_structured_output(MyModel)
-result     = await llm.ainvoke(messages)
 ```
 
 ```yaml
@@ -1435,17 +1290,16 @@ USE_LOCAL_LLM=true uvicorn app.main:app --reload
 ```
 
 Rules:
-- `_DEFAULT_PRICING = (0.0, 0.0)` in cost tracker — local/unknown models never report phantom costs
-- `langchain-ollama` is always installed but only imported at call time (lazy import in factory)
-- `local_llm_base_url = "http://ollama:11434"` inside Docker, `"http://localhost:11434"` outside
-- `USE_LOCAL_LLM` is the **only** code path that changes — never add `if use_local_llm:` branches inside agents
+- `_DEFAULT_PRICING = (0.0, 0.0)` for local/unknown models — no phantom costs
+- `langchain-ollama` always installed, imported lazily in factory
+- `local_llm_base_url`: `"http://ollama:11434"` in Docker, `"http://localhost:11434"` outside
+- `USE_LOCAL_LLM` is the only code path that changes — no `if use_local_llm:` branches in agents
 
 ---
 
 ### FastAPI SSE — live streaming from background task to browser
 
-Pattern: `BackgroundTasks` triggers the long-running pipeline, `EventSource` on the frontend
-consumes a MongoDB-backed SSE stream. No WebSocket, no polling.
+Pattern: `BackgroundTasks` triggers pipeline; `EventSource` consumes MongoDB-backed SSE. No WebSocket, no polling.
 
 ```python
 # backend — FastAPI SSE endpoint (already in pipeline.py)
@@ -1514,30 +1368,16 @@ useEffect(() => {
 ```
 
 SSE rules:
-- `__done__: true` sentinel closes the stream — never rely on connection drop to detect completion
-- `X-Accel-Buffering: no` header is required when Nginx sits in front (otherwise it buffers the stream)
-- `EventSource` does NOT support custom headers — if you need auth, pass token as query param
-- `onerror` fires on network drop AND when server closes — always close + transition state in handler
-- Never use `setInterval` polling when an SSE stream is available — polling creates N×2 DB round trips per minute; SSE uses one open connection
+- `__done__: true` sentinel closes stream — never rely on connection drop
+- `X-Accel-Buffering: no` required behind Nginx
+- `EventSource` has no custom headers — pass auth as query param
+- `onerror` fires on both network drop and server close
 
 ---
 
 ### Prompt versioning — git-native (production standard)
 
-Prompts are code. Store them as `.txt` files in `prompts/`, version in git, and gate every
-change through the eval CI pipeline. Never hardcode prompt strings inside agent files.
-
-```
-backend/
-├── prompts/
-│   ├── quality_analyzer_system.txt
-│   ├── quality_analyzer_human.txt
-│   ├── content_generator_system.txt
-│   ├── content_generator_human_initial.txt
-│   └── content_generator_human_revision.txt   ← {title}, {content}, {score} etc.
-└── app/
-    └── prompt_loader.py                        ← loads all .txt at startup, caches in dict
-```
+Prompts are code. Store as `.txt` in `prompts/`, gate changes through eval CI. Never hardcode strings in agent files.
 
 ```python
 # app/prompt_loader.py — startup loader with fail-fast and template wrapper
@@ -1589,26 +1429,12 @@ paths:
   - "backend/pyproject.toml"
 ```
 
-**LangChain Hub** — the cloud/team-collaboration layer on top of local files:
-```python
-from langchain import hub
-# Push a new version (creates a content-hash version ID)
-hub.push("your-org/quality-analyzer-system", ChatPromptTemplate.from_template(text))
-# Pull a specific version by hash — reproducible, pinned
-prompt = hub.pull("your-org/quality-analyzer-system:abc123f")
-```
-
-| Approach | Where prompts live | Version ID | Works offline | When to use |
-|---|---|---|---|---|
-| Local `.txt` + git | `prompts/` in repo | git commit SHA | Yes | Solo or small team |
-| LangChain Hub | LangSmith cloud | content hash | No | Multi-team, non-engineer editors |
+LangChain Hub: `hub.push()`/`hub.pull("org/name:hash")` for multi-team with non-engineer editors. Local `.txt` + git for solo/small team.
 
 Rules:
-- One file per prompt — never combine system + human in the same file
-- Template variables use Python `.format()` syntax: `{title}`, `{content}` — not Jinja2 or f-strings
-- `load_prompt` raises `KeyError` on missing file at startup — fail fast, never silently return wrong prompt
-- When a prompt changes, the CI gate re-runs automatically via the path filter — you get a score diff in LangSmith before merge
-- The git diff of a prompt file IS the changelog — no separate docs needed
+- One file per prompt; variables use `.format()` syntax `{var}`, not Jinja2
+- `load_prompt` fails fast at startup on missing file
+- Prompt changes auto-trigger eval gate via path filter; git diff IS the changelog
 
 ---
 
